@@ -89,3 +89,7 @@ Everything stays on your Mac. The app makes no network requests.
 - Reading or watching something for 5 minutes without touching the keyboard or mouse counts as being away.
 - Work days of an overnight shift are checked against the current day: a Friday 22:00–06:00 shift is off on Saturday morning unless Saturday is ticked.
 - Stats count breaks, not minutes walked.
+
+## License
+
+[MIT](LICENSE). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
