@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
-Open an issue with:
+Open an issue with the bug report form. It asks for:
 
 - what you did, what you expected and what happened instead
 - what the menu bar showed at the time (`Sit 12:34`, `Away`, `Off hours`, `… · mic in use`)
