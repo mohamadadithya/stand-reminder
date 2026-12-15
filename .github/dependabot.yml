@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # "ci:" commits make no release in release-please.
+    commit-message:
+      prefix: ci
