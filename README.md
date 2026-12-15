@@ -38,11 +38,11 @@ xattr -dr com.apple.quarantine "/Applications/Stand Reminder.app"
 
 ## Releasing
 
-Push a version tag. The release workflow builds the app with that version, runs the tests and publishes the zip:
+Releases are made by [release-please](https://github.com/googleapis/release-please-action) from [Conventional Commits](https://www.conventionalcommits.org/):
 
-```sh
-git tag v1.0.0 && git push origin v1.0.0
-```
+- `fix: …` bumps the patch version, `feat: …` the minor version, and `feat!: …` or a `BREAKING CHANGE:` footer the major version. Other types such as `docs:`, `ci:` or `chore:` make no release.
+- Each push to `main` opens or updates a release PR with the next version and its `CHANGELOG.md` entry.
+- Merging that PR tags the version and creates the GitHub release; the workflow then builds the app, runs the tests and attaches the zip.
 
 ## Build and install
 

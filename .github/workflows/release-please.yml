@@ -1,0 +1,47 @@
+name: Release Please
+
+# Every push to main updates a release PR from the Conventional Commits since the last release.
+# Merging that PR tags the version, creates the GitHub release, and the build job attaches the app.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+
+  build:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: macos-latest
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      # Builds the universal app with the release's version and runs the self-tests.
+      - name: Build and test
+        run: VERSION="${TAG#v}" ./build.sh
+      - name: Package
+        run: ditto -c -k --norsrc --noextattr --keepParent "Stand Reminder.app" "Stand-Reminder-$TAG.zip"
+      - name: Attach to release
+        run: |
+          gh release upload "$TAG" "Stand-Reminder-$TAG.zip" --clobber
+          notes="$(gh release view "$TAG" --json body -q .body)
+
+          ## Install
+          Unzip and move **Stand Reminder.app** to Applications. Requires macOS 14 or later, on Apple silicon or Intel.
+
+          The app is not notarized, so macOS blocks it the first time. Open it once, then choose **Open Anyway** in System Settings → Privacy & Security. Or run: \`xattr -dr com.apple.quarantine \"/Applications/Stand Reminder.app\"\`"
+          gh release edit "$TAG" --notes "$notes"
