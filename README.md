@@ -26,6 +26,24 @@ Settings (`⌘,` from the menu) hold the sitting and walking times, work hours, 
 - macOS 14 (Sonoma) or later.
 - Xcode or the Command Line Tools, for `swiftc`. No Xcode project and no dependencies.
 
+## Download
+
+Get `Stand-Reminder-<version>.zip` from [Releases](https://github.com/mohamadadithya/stand-reminder/releases), unzip it and move **Stand Reminder.app** to Applications. It runs on Apple silicon and Intel Macs.
+
+The app is not notarized, so macOS blocks it the first time. Open it once, then choose **Open Anyway** in System Settings → Privacy & Security. Or run:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Stand Reminder.app"
+```
+
+## Releasing
+
+Push a version tag. The release workflow builds the app with that version, runs the tests and publishes the zip:
+
+```sh
+git tag v1.0.0 && git push origin v1.0.0
+```
+
 ## Build and install
 
 ```sh
@@ -33,7 +51,7 @@ Settings (`⌘,` from the menu) hold the sitting and walking times, work hours, 
 ./build.sh install   # the same, then copies it to /Applications and opens it
 ```
 
-The app is signed ad hoc for your own Mac. Build it on the Mac that will run it: `swiftc` targets the macOS version it runs on.
+The app is a universal binary for macOS 14 and later, signed ad hoc. `VERSION=1.2.0 ./build.sh` sets its version.
 
 On first launch, allow notifications when macOS asks. If you missed it, turn them on in System Settings → Notifications → Stand Reminder. After moving or reinstalling the app, switch *Launch at login* off and on again in Settings.
 

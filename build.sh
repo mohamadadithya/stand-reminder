@@ -1,14 +1,21 @@
 #!/bin/sh
 # Builds "Stand Reminder.app" next to this script. "./build.sh install" also copies it to /Applications and opens it.
+# VERSION=1.2.0 ./build.sh sets the version shown in Finder (the release workflow takes it from the tag).
 set -e
 cd "$(dirname "$0")"
 app="Stand Reminder.app"
+version="${VERSION:-0.0.0}"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources"
-swiftc -O main.swift tests.swift -o "$app/Contents/MacOS/StandReminder"
+# One universal binary for Apple silicon and Intel Macs, running on macOS 14 and later.
+build="$(mktemp -d)"
+for arch in arm64 x86_64; do
+  swiftc -O -target "$arch-apple-macos14.0" main.swift tests.swift -o "$build/StandReminder-$arch"
+done
+lipo -create "$build/StandReminder-arm64" "$build/StandReminder-x86_64" -o "$app/Contents/MacOS/StandReminder"
 "$app/Contents/MacOS/StandReminder" --self-test
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -18,7 +25,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleExecutable</key><string>StandReminder</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
