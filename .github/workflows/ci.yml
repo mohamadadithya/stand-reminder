@@ -8,7 +8,7 @@ jobs:
   build-and-test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Show toolchain
         run: swift --version
       # Renders the icon, compiles the app, runs the self-tests and signs the bundle.

@@ -29,7 +29,7 @@ jobs:
       TAG: ${{ needs.release-please.outputs.tag_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Builds the universal app with the release's version and runs the self-tests.
       - name: Build and test
         run: VERSION="${TAG#v}" ./build.sh
