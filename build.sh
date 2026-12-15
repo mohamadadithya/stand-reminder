@@ -6,7 +6,7 @@ app="Stand Reminder.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources"
-swiftc -O main.swift -o "$app/Contents/MacOS/StandReminder"
+swiftc -O main.swift tests.swift -o "$app/Contents/MacOS/StandReminder"
 "$app/Contents/MacOS/StandReminder" --self-test
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

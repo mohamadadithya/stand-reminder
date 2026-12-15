@@ -31,24 +31,59 @@ final class ControlAction: NSObject {
     @objc func fire(_ sender: NSControl) { run(sender) }
 }
 
-// True while any app records from the default input device, which is how calls show up.
-func microphoneInUse() -> Bool {
-    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+// Name of the app recording from a microphone right now, or nil. Calls show up this way.
+func microphoneUser() -> String? {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
                                              mScope: kAudioObjectPropertyScopeGlobal,
                                              mElement: kAudioObjectPropertyElementMain)
-    var device = AudioDeviceID(0)
-    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
-          device != 0 else { return false }
-    address.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere
-    var running = UInt32(0)
-    size = UInt32(MemoryLayout<UInt32>.size)
-    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr else { return false }
-    return running != 0
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+    var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
+    for process in processes {
+        address.mSelector = kAudioProcessPropertyIsRunningInput
+        var recording = UInt32(0)
+        size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &recording) == noErr, recording != 0 else { continue }
+        address.mSelector = kAudioProcessPropertyBundleID
+        var bundle: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        AudioObjectGetPropertyData(process, &address, 0, nil, &size, &bundle)
+        let bundleID = (bundle?.takeRetainedValue() as String?) ?? ""
+        // Browsers record from helper processes (com.brave.Browser.helper): name the app that owns them.
+        let owner = NSWorkspace.shared.runningApplications.first {
+            guard let id = $0.bundleIdentifier else { return false }
+            return bundleID == id || bundleID.hasPrefix(id + ".")
+        }
+        return owner?.localizedName ?? (bundleID.isEmpty ? "An app" : bundleID)
+    }
+    return nil
 }
 
 func secondsSinceLastInput() -> TimeInterval {
     CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+}
+
+func postNotification(title: String, text: String) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = text
+    let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(request)
+}
+
+func runAlert(title: String, text: String, buttons: [String]) -> NSApplication.ModalResponse {
+    NSSound(named: "Glass")?.play()
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = text
+    buttons.forEach { alert.addButton(withTitle: $0) }
+    alert.window.level = .floating
+    // Show on the current Space, also over full-screen apps, instead of on the desktop it was first made on.
+    alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    return alert.runModal()
 }
 
 let movementIdeas = [
@@ -64,8 +99,15 @@ let movementIdeas = [
 enum Phase { case sitting, walking }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
-    let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    let defaults = UserDefaults.standard
+    var statusItem: NSStatusItem?
+    let defaults: UserDefaults
+    // The outside world, replaced by fakes in tests.swift.
+    var clock: () -> Date = Date.init
+    var idleSeconds: () -> TimeInterval = secondsSinceLastInput
+    var microphoneUserName: () -> String? = microphoneUser
+    var notify: (String, String) -> Void = postNotification
+    var presentAlert: (String, String, [String]) -> NSApplication.ModalResponse = runAlert
+    var stopAlert: (NSApplication.ModalResponse) -> Void = { NSApp.stopModal(withCode: $0) }
     var phase = Phase.sitting
     var endAt: Date?
     var pausedRemaining: TimeInterval = 0
@@ -73,11 +115,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     var awaySince: Date?
     var screenLocked = false
     var offHours = false
-    var heldForCall = false
+    var heldBy: String?
     var warned = false
+    var alertOpen = false
+    var alertLastCheck = Date.distantPast
+    var alertLeftAt: Date?
     var ticker: Timer?
     var settingsWindow: NSWindow?
     var settingsActions: [ControlAction] = []
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
+    }
 
     var sitMinutes: Int {
         get { defaults.object(forKey: "sitMinutes") as? Int ?? 45 }
@@ -116,8 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return "breaks-" + formatter.string(from: date)
     }
     var breaksToday: Int {
-        get { defaults.integer(forKey: breaksKey(for: Date())) }
-        set { defaults.set(newValue, forKey: breaksKey(for: Date())) }
+        get { defaults.integer(forKey: breaksKey(for: clock())) }
+        set { defaults.set(newValue, forKey: breaksKey(for: clock())) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -127,13 +177,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         let menu = NSMenu()
         menu.delegate = self
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = menu
         statusItem.button?.imagePosition = .imageLeading
+        self.statusItem = statusItem
 
         let distributed = DistributedNotificationCenter.default()
         distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             self?.screenLocked = true
-            self?.markAway(since: Date())
+            self?.markAway()
         }
         distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             self?.screenLocked = false
@@ -141,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.markAway(since: Date())
+            self?.markAway()
         }
         workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard self?.screenLocked == false else { return }
@@ -149,21 +201,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
         start(.sitting, minutes: sitMinutes)
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        ticker?.tolerance = 0.2
+        // Common modes keep the countdown moving while a menu or the reminder dialog is open.
+        let ticker = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        ticker.tolerance = 0.2
+        RunLoop.main.add(ticker, forMode: .common)
+        self.ticker = ticker
     }
 
     func start(_ newPhase: Phase, minutes: Int) {
         phase = newPhase
-        endAt = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        endAt = clock().addingTimeInterval(TimeInterval(minutes * 60))
         pausedRemaining = 0
         warned = false
-        heldForCall = false
+        heldBy = nil
         refresh()
     }
 
     func tick() {
-        let now = Date()
+        if alertOpen {
+            if alertShouldCloseAfterAbsence() { stopAlert(.abort) }
+            return refresh()
+        }
+        let now = clock()
         if workHoursOnly && !isWorkTime(now, days: workDays, startMinute: workStartMinute, endMinute: workEndMinute) {
             offHours = true
             return refresh()
@@ -183,11 +242,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let remaining = endAt.timeIntervalSince(now)
         if phase == .sitting && remaining <= 60 && !warned {
             warned = true
-            sendNotification(title: "Stand up in 1 minute", text: "Wrap up what you are doing.")
+            notify("Stand up in 1 minute", "Wrap up what you are doing.")
         }
         if remaining > 0 { return refresh() }
-        if phase == .sitting && holdDuringCalls && microphoneInUse() {
-            heldForCall = true
+        if phase == .sitting && holdDuringCalls, let user = microphoneUserName() {
+            heldBy = user
             return refresh()
         }
         self.endAt = nil
@@ -197,22 +256,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func checkIdle(_ now: Date) {
-        let idle = secondsSinceLastInput()
+        let idle = idleSeconds()
         if awaySince == nil && idle >= awayThreshold { return markAway(since: now.addingTimeInterval(-idle)) }
         if awaySince != nil && idle < 5 && !screenLocked { markBack() }
     }
 
-    func markAway(since: Date) {
+    func markAway(since: Date? = nil) {
         // A manual pause stays paused; off hours and timed pauses already stop the timer.
         guard awaySince == nil, endAt != nil, !offHours, pausedUntil == nil else { return }
-        awaySince = since
+        awaySince = since ?? clock()
         refresh()
     }
 
     func markBack() {
         guard let awaySince else { return }
         self.awaySince = nil
-        if Date().timeIntervalSince(awaySince) < awayThreshold { return refresh() }
+        if clock().timeIntervalSince(awaySince) < awayThreshold { return refresh() }
         breaksToday += 1
         restart()
     }
@@ -223,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             title: "Time to stand up",
             text: "You have been sitting for \(sitMinutes) minutes. Move for \(walkMinutes) minutes.\n\nTry this: \(idea)",
             buttons: ["OK, I am walking", "Snooze 5 minutes"])
+        if choice == .cancel { return }
         if choice == .alertFirstButtonReturn { return start(.walking, minutes: walkMinutes) }
         if choice == .abort {
             breaksToday += 1
@@ -232,48 +292,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     func remindToWork() {
-        _ = showAlert(
+        let choice = showAlert(
             title: "Back to work",
             text: "Break is over. Sit back down with good posture.",
             buttons: ["Start working again"])
+        if choice == .cancel { return }
         start(.sitting, minutes: sitMinutes)
     }
 
     func showAlert(title: String, text: String, buttons: [String]) -> NSApplication.ModalResponse {
         refresh()
-        sendNotification(title: title, text: text)
-        NSSound(named: "Glass")?.play()
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = text
-        buttons.forEach { alert.addButton(withTitle: $0) }
-        alert.window.level = .floating
-
-        // The main timer does not run while the dialog is open, so watch for an absence here.
-        // Coming back after being away long enough closes the dialog with .abort: that was the break.
-        var lastCheck = Date()
-        var leftAt: Date?
-        let watcher = Timer(timeInterval: 1, repeats: true) { [unowned self] _ in
-            let now = Date()
-            let idle = secondsSinceLastInput()
-            // A long gap between checks means the Mac slept.
-            if now.timeIntervalSince(lastCheck) >= awayThreshold { leftAt = leftAt ?? lastCheck }
-            if idle >= awayThreshold { leftAt = leftAt ?? now.addingTimeInterval(-idle) }
-            lastCheck = now
-            if leftAt != nil && idle < 5 && !screenLocked { NSApp.stopModal(withCode: .abort) }
-        }
-        RunLoop.main.add(watcher, forMode: .modalPanel)
-        defer { watcher.invalidate() }
-        return alert.runModal()
+        notify(title, text)
+        alertOpen = true
+        alertLastCheck = clock()
+        alertLeftAt = nil
+        defer { alertOpen = false }
+        return presentAlert(title, text, buttons)
     }
 
-    func sendNotification(title: String, text: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = text
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+    // While the dialog is open, coming back after being away long enough closes it: that was the break.
+    func alertShouldCloseAfterAbsence() -> Bool {
+        let now = clock()
+        let idle = idleSeconds()
+        // A long gap between checks means the Mac slept.
+        if now.timeIntervalSince(alertLastCheck) >= awayThreshold { alertLeftAt = alertLeftAt ?? alertLastCheck }
+        if idle >= awayThreshold { alertLeftAt = alertLeftAt ?? now.addingTimeInterval(-idle) }
+        alertLastCheck = now
+        return alertLeftAt != nil && idle < 5 && !screenLocked
     }
 
     // The reminder dialog brings the app to the front, where macOS hides banners unless asked to show them.
@@ -284,8 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func refresh() {
         let (symbol, title) = statusText()
-        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        statusItem.button?.title = title
+        statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        statusItem?.button?.title = title
     }
 
     func statusText() -> (String, String) {
@@ -294,8 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if awaySince != nil { return ("figure.walk", "Away") }
         let symbol = phase == .sitting ? "figure.seated.side.right" : "figure.walk"
         let label = phase == .sitting ? "Sit" : "Walk"
-        let remaining = endAt.map { $0.timeIntervalSinceNow } ?? pausedRemaining
-        if heldForCall { return (symbol, "\(label) 00:00 · on a call") }
+        let remaining = endAt.map { $0.timeIntervalSince(clock()) } ?? pausedRemaining
+        if heldBy != nil { return (symbol, "\(label) 00:00 · mic in use") }
         if endAt == nil { return (symbol, "\(label) \(formatRemaining(remaining)) (paused)") }
         return (symbol, "\(label) \(formatRemaining(remaining))")
     }
@@ -308,6 +353,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if let heldBy {
+            let reason = NSMenuItem(title: "Waiting: \(heldBy) is using the microphone", action: nil, keyEquivalent: "")
+            reason.isEnabled = false
+            menu.addItem(reason)
+            menu.addItem(item("Remind me now", #selector(remindNow)))
+            menu.addItem(.separator())
+        }
         let isTimedPause = pausedUntil != nil
         menu.addItem(item(endAt == nil || isTimedPause ? "Resume" : "Pause", #selector(togglePause)))
         menu.addItem(choiceMenu("Pause for", options: [30, 60, 120], current: nil,
@@ -335,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             menuItem.attributedTitle = NSAttributedString(string: text, attributes: [.font: font])
             menu.addItem(menuItem)
         }
-        let days = (0..<7).reversed().map { Calendar.current.date(byAdding: .day, value: -$0, to: Date())! }
+        let days = (0..<7).reversed().map { Calendar.current.date(byAdding: .day, value: -$0, to: clock())! }
         let counts = days.map { defaults.integer(forKey: breaksKey(for: $0)) }
         let most = counts.max()!
         let formatter = DateFormatter()
@@ -372,34 +424,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         return parent
     }
 
+    // A menu action that sets the timer itself closes an open reminder; .cancel tells the dialog's caller to do nothing.
+    func closeAlert() {
+        if alertOpen { stopAlert(.cancel) }
+    }
+
     @objc func togglePause() {
-        if pausedUntil != nil {
+        closeAlert()
+        if pausedUntil != nil || (endAt == nil && pausedRemaining <= 0) {
             pausedUntil = nil
             return restart()
         }
         if let endAt {
-            pausedRemaining = endAt.timeIntervalSinceNow
+            pausedRemaining = endAt.timeIntervalSince(clock())
             self.endAt = nil
         } else {
-            endAt = Date().addingTimeInterval(pausedRemaining)
+            endAt = clock().addingTimeInterval(pausedRemaining)
             pausedRemaining = 0
         }
         refresh()
     }
 
     @objc func pauseFor(_ sender: NSMenuItem) {
-        pausedUntil = Date().addingTimeInterval(TimeInterval(sender.tag * 60))
+        closeAlert()
+        pausedUntil = clock().addingTimeInterval(TimeInterval(sender.tag * 60))
         awaySince = nil
         refresh()
     }
 
+    @objc func remindNow() {
+        heldBy = nil
+        endAt = nil
+        remindToStand()
+    }
+
     @objc func restart() {
+        closeAlert()
         pausedUntil = nil
         awaySince = nil
         start(.sitting, minutes: sitMinutes)
     }
 
     @objc func standNow() {
+        closeAlert()
         pausedUntil = nil
         awaySince = nil
         start(.walking, minutes: walkMinutes)
@@ -472,6 +539,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
         ])
         window.contentView = content
+        // Size the window to its content first: centering the empty window put its left edge at the middle.
+        window.setContentSize(content.fittingSize)
         window.center()
         window.makeKeyAndOrderFront(nil)
         settingsWindow = window
@@ -538,26 +607,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 }
 
-func runSelfTest() {
-    precondition(formatRemaining(0) == "00:00" && formatRemaining(45 * 60) == "45:00" && formatRemaining(61.5) == "01:02")
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "UTC")!
-    let mondayTen = Date(timeIntervalSince1970: 1_765_792_800) // 2025-12-15 10:00 UTC, a Monday
-    let weekdays: Set<Int> = [2, 3, 4, 5, 6]
-    precondition(isWorkTime(mondayTen, days: weekdays, startMinute: 540, endMinute: 1020, calendar: calendar))
-    precondition(isWorkTime(mondayTen, days: weekdays, startMinute: 570, endMinute: 601, calendar: calendar))
-    precondition(!isWorkTime(mondayTen, days: weekdays, startMinute: 601, endMinute: 1020, calendar: calendar))
-    precondition(!isWorkTime(mondayTen, days: weekdays, startMinute: 540, endMinute: 600, calendar: calendar))
-    precondition(!isWorkTime(mondayTen, days: [1, 7], startMinute: 540, endMinute: 1020, calendar: calendar))
-    precondition(isWorkTime(mondayTen, days: weekdays, startMinute: 1320, endMinute: 660, calendar: calendar)) // overnight shift
-    precondition(!isWorkTime(mondayTen, days: weekdays, startMinute: 1320, endMinute: 540, calendar: calendar))
-    precondition(weekBar(0, most: 0, width: 12) == "" && weekBar(4, most: 8, width: 12).count == 6)
-    precondition(weekBar(1, most: 100, width: 12).count == 1 && weekBar(8, most: 8, width: 12).count == 12)
-    print("self-test ok")
-}
-
 if CommandLine.arguments.contains("--self-test") {
-    runSelfTest()
+    runTests()
     exit(0)
 }
 
