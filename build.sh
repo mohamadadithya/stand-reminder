@@ -11,7 +11,7 @@ mkdir -p "$app/Contents/Resources"
 # One universal binary for Apple silicon and Intel Macs, running on macOS 14 and later.
 build="$(mktemp -d)"
 for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macos14.0" main.swift tests.swift -o "$build/StandReminder-$arch"
+  swiftc -O -target "$arch-apple-macos14.0" main.swift tests.swift screenshots.swift -o "$build/StandReminder-$arch"
 done
 lipo -create "$build/StandReminder-arm64" "$build/StandReminder-x86_64" -o "$app/Contents/MacOS/StandReminder"
 "$app/Contents/MacOS/StandReminder" --self-test

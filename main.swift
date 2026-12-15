@@ -76,6 +76,10 @@ func postNotification(title: String, text: String) {
 func runAlert(title: String, text: String, buttons: [String]) -> NSApplication.ModalResponse {
     NSSound(named: "Glass")?.play()
     NSApp.activate(ignoringOtherApps: true)
+    return makeAlert(title: title, text: text, buttons: buttons).runModal()
+}
+
+func makeAlert(title: String, text: String, buttons: [String]) -> NSAlert {
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = text
@@ -83,7 +87,7 @@ func runAlert(title: String, text: String, buttons: [String]) -> NSApplication.M
     alert.window.level = .floating
     // Show on the current Space, also over full-screen apps, instead of on the desktop it was first made on.
     alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    return alert.runModal()
+    return alert
 }
 
 let movementIdeas = [
@@ -605,6 +609,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             alert.runModal()
         }
     }
+}
+
+if let flag = CommandLine.arguments.firstIndex(of: "--screenshots"), flag + 1 < CommandLine.arguments.count {
+    renderScreenshots(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+    exit(0)
 }
 
 if CommandLine.arguments.contains("--self-test") {

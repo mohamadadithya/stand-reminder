@@ -8,6 +8,17 @@ A small macOS menu bar app that tells you to stand up and walk after sitting too
 
 The menu bar shows what you are doing and how long is left: `Sit 29:59`, `Walk 02:30`, `Away`, `Paused until 14:30`, `Off hours`.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/reminder-dark.png">
+    <img src="docs/reminder-light.png" width="260" alt="Reminder dialog: Time to stand up, with a movement idea and the buttons OK, I am walking and Snooze 5 minutes">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/settings-dark.png">
+    <img src="docs/settings-light.png" width="490" alt="Settings window: sitting and walking time, work days and hours, call hold and launch at login">
+  </picture>
+</p>
+
 ## Features
 
 - **Sit and walk cycle.** When sitting time is up, a dialog with a chime asks you to stand, with a different movement idea each time. Choose *OK, I am walking* to start the walking timer, or *Snooze 5 minutes*. When walking time is up, *Back to work* starts the next sitting timer.
@@ -81,6 +92,7 @@ Everything stays on your Mac. The app makes no network requests.
 | `main.swift` | The app: timer, menu, dialogs, notifications, Settings window |
 | `tests.swift` | Self-tests, run with `--self-test` |
 | `icon.swift` | Draws the app icon; `build.sh` turns it into `AppIcon.icns` |
+| `screenshots.swift` | Renders the README screenshots in `docs/`: `"Stand Reminder.app/Contents/MacOS/StandReminder" --screenshots docs` |
 | `build.sh` | Builds, tests, signs and optionally installs the app |
 
 ## Known limits
